@@ -14,7 +14,7 @@
       "id": "halogen",
       "name": "Halogen Flash Server",
       "uiUrl": null,
-      "containerName": "ai-toolbox-cockpit-halogen-server",
+      "containerName": "halogen-flash-server",
       "startScript": null,
       "stopScript": null,
       "readiness": null,

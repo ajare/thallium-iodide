@@ -24,6 +24,8 @@
           <iframe data-grafana-path="/d-solo/ad6488f/thallium-iodide?orgId=1&amp;from=now-30m&amp;to=now&amp;timezone=browser&amp;refresh=10s&amp;panelId=panel-3" width="450" height="200" frameborder="0" title="Grafana panel: CPU usage"></iframe>
           <iframe data-grafana-path="/d-solo/ad6488f/thallium-iodide?orgId=1&amp;from=now-30m&amp;to=now&amp;timezone=browser&amp;refresh=10s&amp;panelId=panel-2" width="450" height="200" frameborder="0" title="Grafana panel: GPU temperature"></iframe>
           <iframe data-grafana-path="/d-solo/ad6488f/thallium-iodide?orgId=1&amp;from=now-30m&amp;to=now&amp;timezone=browser&amp;refresh=10s&amp;panelId=panel-4" width="450" height="200" frameborder="0" title="Grafana panel: Power"></iframe>
+          <iframe data-grafana-path="/d-solo/ad6488f/thallium-iodide?orgId=1&amp;from=now-30m&amp;to=now&amp;timezone=browser&amp;refresh=10s&amp;panelId=panel-9" width="450" height="200" frameborder="0" title="Grafana panel: Power"></iframe>
+          <iframe data-grafana-path="/d-solo/ad6488f/thallium-iodide?orgId=1&amp;from=now-30m&amp;to=now&amp;timezone=browser&amp;refresh=10s&amp;panelId=panel-10" width="450" height="200" frameborder="0" title="Grafana panel: Power"></iframe>
         </div>
       </aside>
     </section>
@@ -36,6 +38,17 @@
       </table>
     </div>
     </div>
+    <section class="pi-section" aria-labelledby="pi-heading">
+      <h2 id="pi-heading">Local pi containers</h2>
+      <p class="pi-note">Running containers created from the <code>localhost/pi</code> image, newest first. Listed for reference: these are not managed resources and have no lifecycle controls here.</p>
+      <p id="pi-status" role="status">Loading…</p>
+      <div class="table-scroll" tabindex="0">
+        <table class="files-table pi-table" aria-label="Running localhost/pi containers">
+          <thead><tr><th scope="col">Container name</th><th scope="col">Version</th><th scope="col">Created</th></tr></thead>
+          <tbody id="pi-containers"></tbody>
+        </table>
+      </div>
+    </section>
     </section>
     <section id="github-panel" role="tabpanel" aria-labelledby="github-tab" tabindex="0" hidden>
       <h2>GitHub issues</h2>

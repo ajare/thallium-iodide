@@ -9,12 +9,14 @@ import { hostname, networkInterfaces } from 'node:os';
 import { Monitor, RequestError, message, type Action } from './monitor.js';
 import { openContainerTerminal } from './terminal.js';
 import { GitHubIssues } from './github.js';
+import { PI_IMAGE, scanPiContainers, type PiContainer } from './pi-containers.js';
 
 const spawnLogs = (containerName: string) => spawn('podman', ['logs', '--tail', '200', '--follow', '--timestamps', containerName], { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
 // A terminal emulator opens on the host's display, so it only makes sense for a client on the host itself.
 const isLoopback = (address: string | undefined) => address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
 
-export function createServer(monitor: Monitor, publicDirectory: string, startLogProcess = spawnLogs, scanProcesses = () => scanBuildProcesses(monitor.config.monitoredProcesses), openTerminal: (containerName: string) => Promise<void> = openContainerTerminal, github = new GitHubIssues(monitor.config.github)) {
+export function createServer(monitor: Monitor, publicDirectory: string, startLogProcess = spawnLogs, scanProcesses = () => scanBuildProcesses(monitor.config.monitoredProcesses), openTerminal: (containerName: string) => Promise<void> = openContainerTerminal, github = new GitHubIssues(monitor.config.github),
+    scanPi: () => Promise<PiContainer[]> = () => scanPiContainers()) {
   const allowedHosts = new Set(['localhost', '0.0.0.0', '127.0.0.1', hostname().toLowerCase(), ...Object.values(networkInterfaces()).flatMap(addresses => (addresses ?? []).filter(address => address.family === 'IPv4').map(address => address.address))]);
   const token = randomBytes(32).toString('hex');
   const requireToken = (req: IncomingMessage) => {
@@ -25,6 +27,11 @@ export function createServer(monitor: Monitor, publicDirectory: string, startLog
   };
   let streams = 0;
   const logProcesses = new Set<ReturnType<typeof spawn>>();
+  // Locally built pi containers are listed for reference only; they are not managed resources.
+  const loadPiContainers = async () => {
+    try { return { containers: await scanPi(), error: null } as { containers: PiContainer[] | null; error: string | null }; }
+    catch (error) { return { containers: null, error: message(error) }; }
+  };
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -40,13 +47,14 @@ export function createServer(monitor: Monitor, publicDirectory: string, startLog
       }
       const url = new URL(req.url ?? '/', `http://${host}`);
       if (req.method === 'GET' && url.pathname === '/api/status') {
-        const [files, processes, tickets] = await Promise.all([
+        const [files, processes, tickets, pi] = await Promise.all([
           scanFiles(monitor.config.monitoredPaths),
           Promise.resolve().then(scanProcesses).then(
             processes => ({ processes, error: null }),
             error => ({ processes: null, error: message(error) })
           ),
-          github.get()
+          github.get(),
+          loadPiContainers()
         ]);
         const state = monitor.data();
         json(res, 200, {
@@ -57,7 +65,8 @@ export function createServer(monitor: Monitor, publicDirectory: string, startLog
             ({ id, name, containerName, status: lifecycle, liveness, readiness, checkedAt, detail, configurationErrors })),
           files: { monitoredPaths: monitor.config.monitoredPaths, ...files },
           processes: { monitoredProcesses: monitor.config.monitoredProcesses, ...processes },
-          github: tickets
+          github: tickets,
+          piContainers: { image: PI_IMAGE, ...pi }
         }); return;
       }
       if (req.method === 'GET' && url.pathname === '/api/state') {
@@ -68,6 +77,10 @@ export function createServer(monitor: Monitor, publicDirectory: string, startLog
       }
       if (req.method === 'GET' && url.pathname === '/api/build-processes') {
         json(res, 200, { processes: await scanProcesses(), monitoredProcesses: monitor.config.monitoredProcesses }); return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/pi-containers') {
+        const { containers, error } = await loadPiContainers();
+        json(res, error ? 503 : 200, { image: PI_IMAGE, containers, error }); return;
       }
       if (req.method === 'GET' && url.pathname === '/api/github') {
         const snapshot = await github.get();

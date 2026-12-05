@@ -131,6 +131,13 @@ footer { color: var(--quiet); font-size: 11px; letter-spacing: .4px; margin-top:
 .files-table tbody th { font: 13px ui-monospace, monospace; overflow-wrap: anywhere; }
 .files-table td { white-space: nowrap; }
 .files-table tbody tr:last-child > * { border-bottom: 0; }
+/* Locally running pi containers: a short reference list under the managed container table. */
+.pi-section { margin-top: 28px; }
+.pi-note { color: var(--muted); margin: 0 0 6px; }
+#pi-status { color: var(--muted); font-size: 12px; margin: 0 0 10px; }
+.pi-table { max-width: 760px; }
+.pi-table td { color: var(--muted); }
+.pi-version { font: 12px ui-monospace, SFMono-Regular, monospace; text-transform: none; letter-spacing: 0; }
 #file-errors { white-space: pre-wrap; color: #dcab76; }
 .logs-panel h2 { overflow-wrap: anywhere; }
 .checked-time { white-space: nowrap; color: var(--muted); font-size: 12px; }

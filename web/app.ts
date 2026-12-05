@@ -17,6 +17,10 @@ for (const frame of document.querySelectorAll<HTMLIFrameElement>('[data-grafana-
 }
 type MonitoredFile = { id: string; path: string; modifiedAt: string };
 let monitoredFiles: MonitoredFile[] = [];
+type PiContainer = { name: string; version: string; image: string; createdAt: string | null };
+let piImage = 'localhost/pi';
+let piContainers: PiContainer[] = [];
+let piError: string | null = null;
 let state: State | undefined;
 let polling = false;
 let timer: ReturnType<typeof setTimeout>;
@@ -43,7 +47,7 @@ async function refresh() {
     element('connection').textContent = `Updated ${new Date().toLocaleTimeString()}`;
     banner(state.podmanError ? `Podman unavailable: ${state.podmanError}` : null);
     render();
-    await Promise.all([refreshFiles(), refreshBuildProcesses()]);
+    await Promise.all([refreshFiles(), refreshBuildProcesses(), refreshPiContainers()]);
   } catch (error) { element('connection').textContent = 'Disconnected'; banner(String(error)); }
   finally { polling = false; timer = setTimeout(refresh, state?.pollIntervalMs ?? 5000); }
 }
@@ -336,6 +340,47 @@ async function openTerminal(resource: Resource) {
     const result = await response.json();
     if (!response.ok) throw new Error(result.error ?? 'Terminal failed to open');
   } catch (error) { window.alert(String(error)); }
+}
+async function refreshPiContainers() {
+  try {
+    const response = await fetch('/api/pi-containers');
+    const data = await response.json().catch(() => null) as { image?: string; containers?: PiContainer[] | null; error?: string | null } | null;
+    if (!response.ok) throw new Error(data?.error ?? `Pi container scan returned HTTP ${response.status}`);
+    piImage = data?.image ?? piImage;
+    piContainers = data?.containers ?? [];
+    piError = null;
+  } catch (error) {
+    piContainers = [];
+    piError = error instanceof Error ? error.message : String(error);
+  }
+  renderPiContainers();
+}
+function renderPiContainers() {
+  const body = element('pi-containers');
+  body.replaceChildren();
+  for (const container of piContainers) {
+    const row = node('tr');
+    const name = node('th', container.name); name.scope = 'row'; name.className = 'container-name';
+    const version = node('td'); version.append(node('span', container.version, 'badge pi-version'));
+    const created = node('td');
+    if (container.createdAt) {
+      const time = node('time', new Date(container.createdAt).toLocaleString());
+      time.dateTime = container.createdAt;
+      created.append(time);
+    } else created.textContent = 'Unknown';
+    row.append(name, version, created);
+    body.append(row);
+  }
+  if (!piContainers.length) {
+    const row = node('tr');
+    const cell = node('td', piError
+      ? `Scan unavailable: ${piError}`
+      : `No containers are running from the ${piImage} image.`);
+    cell.colSpan = 3; row.append(cell); body.append(row);
+  }
+  element('pi-status').textContent = piError
+    ? `Podman scan unavailable: ${piError}`
+    : `${piContainers.length} running from ${piImage} · Updated ${new Date().toLocaleTimeString()}`;
 }
 async function refreshFiles() {
   try {
