@@ -88,6 +88,11 @@ footer { color: var(--quiet); font-size: 11px; letter-spacing: .4px; margin-top:
 .github-preview { white-space: pre-wrap; }
 .github-body { white-space: pre-wrap; color: var(--text); line-height: 1.6; margin-top: 12px; }
 .logs-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 24px; }
+.logs-source-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
+.logs-source-row label { color: var(--muted); }
+.logs-source-row select { min-height: 38px; max-width: 420px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; }
+.logs-source-row select:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: 3px; }
+.logs-note { color: var(--muted); font-size: 12px; }
 .log-tools { display: flex; align-items: center; gap: 18px; color: var(--muted); font-size: 12px; margin-top: 20px; }
 .log-output { height: 60vh; max-height: none; margin-bottom: 0; }
 .view-switch { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
@@ -138,6 +143,10 @@ footer { color: var(--quiet); font-size: 11px; letter-spacing: .4px; margin-top:
 .pi-table { max-width: 760px; }
 .pi-table td { color: var(--muted); }
 .pi-version { font: 12px ui-monospace, SFMono-Regular, monospace; text-transform: none; letter-spacing: 0; }
+/* ComfyUI tab: two-cell summary shown only while the /queue probe succeeds. */
+.comfyui-summary { grid-template-columns: repeat(2, 1fr); max-width: 560px; }
+#comfyui-status { color: var(--muted); }
+.comfyui-note { color: var(--quiet); font-size: 12px; margin-top: 14px; }
 #file-errors { white-space: pre-wrap; color: #dcab76; }
 .logs-panel h2 { overflow-wrap: anywhere; }
 .checked-time { white-space: nowrap; color: var(--muted); font-size: 12px; }

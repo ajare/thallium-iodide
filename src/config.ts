@@ -3,6 +3,8 @@ import { constants } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 
+export const DEFAULT_COMFYUI_URL = 'http://127.0.0.1:8188/queue';
+
 export const DEFAULT_MONITORED_PROCESSES = ['ctest', 'cmake', 'gcc', 'g++'];
 
 const script = z.string().min(1).refine(value => !path.isAbsolute(value) && !value.split(/[\\/]/).includes('..'), 'Script must be a relative path without traversal').nullable().default(null);
@@ -32,6 +34,10 @@ export const configSchema = z.object({
     labels: z.array(z.string().trim().min(1).max(100).refine(value => !/[\r\n\0]/.test(value), 'Invalid label')).max(20)
       .refine(labels => new Set(labels.map(label => label.toLowerCase())).size === labels.length, 'Duplicate GitHub labels')
       .default(['assignee:halogen/qwen-3.8-flash-next'])
+  }).strict().default({}),
+  comfyui: z.object({
+    url: z.string().url().refine(value => ['http:', 'https:'].includes(new URL(value).protocol), 'HTTP(S) only').default(DEFAULT_COMFYUI_URL),
+    timeoutMs: z.number().int().min(100).max(30000).default(3000)
   }).strict().default({}),
   resources: z.array(resourceSchema).min(1).max(100)
 }).strict().superRefine((value, ctx) => {

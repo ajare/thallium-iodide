@@ -21,6 +21,7 @@ type PiContainer = { name: string; version: string; image: string; createdAt: st
 let piImage = 'localhost/pi';
 let piContainers: PiContainer[] = [];
 let piError: string | null = null;
+type ComfyUIStatus = { up: boolean; url: string; running: number | null; pending: number | null; checkedAt: string; error: string | null };
 let state: State | undefined;
 let polling = false;
 let timer: ReturnType<typeof setTimeout>;
@@ -47,7 +48,7 @@ async function refresh() {
     element('connection').textContent = `Updated ${new Date().toLocaleTimeString()}`;
     banner(state.podmanError ? `Podman unavailable: ${state.podmanError}` : null);
     render();
-    await Promise.all([refreshFiles(), refreshBuildProcesses(), refreshPiContainers()]);
+    await Promise.all([refreshFiles(), refreshBuildProcesses(), refreshPiContainers(), refreshComfyUI()]);
   } catch (error) { element('connection').textContent = 'Disconnected'; banner(String(error)); }
   finally { polling = false; timer = setTimeout(refresh, state?.pollIntervalMs ?? 5000); }
 }
@@ -55,7 +56,7 @@ function render() {
   if (!state) return;
   // Terminals open on the host's display, so remote clients don't get the column.
   document.body.classList.toggle('remote-client', !state.localClient);
-  syncLogTabs();
+  syncLogSources();
   element('containers-tab').textContent = `Containers (${state.resources.length})`;
   element('total').textContent = String(state.resources.length);
   element('running').textContent = String(state.resources.filter(r => r.lifecycle === 'running').length);
@@ -144,49 +145,166 @@ async function act(resource: Resource, action: Action) {
   finally { pending.delete(resource.id); await refresh(); render(); }
 }
 let stream: EventSource | undefined;
-let activeLogs: string | null = ':home';
-type LogView = { tab: HTMLButtonElement; panel: HTMLElement; title: HTMLElement; output: HTMLElement; status: HTMLElement; autoscroll: HTMLInputElement; buffer: TailOutput; fileId?: string; lineLimit?: number; mode?: 'raw' | 'timeline'; timelineEl?: HTMLElement; timelineSelected?: string };
+// The Logs tab shows one selected log at a time: a container log or an open file tail.
+let activeLogs: string | null = null;
+let currentTab: string | null = ':home';
+type LogView = {
+  key: string; title: string; eyebrow: string; buffer: TailOutput; saved: string;
+  tools: HTMLElement; status: HTMLElement; autoscroll: HTMLInputElement;
+  fileId?: string; lineLimit?: number; mode?: 'raw' | 'timeline';
+  timelineEl?: HTMLElement; timelineSelected?: string;
+  rawButton?: HTMLButtonElement; timelineButton?: HTMLButtonElement;
+};
 const logViews = new Map<string, LogView>();
 function stopStream() { stream?.close(); stream = undefined; }
-function syncLogTabs() {
-  if (!state) return;
-  for (const resource of state.resources) {
-    let view = logViews.get(resource.id);
-    if (!view) {
-      const tab = node('button'); tab.id = `logs-tab-${resource.id}`; tab.setAttribute('role', 'tab');
-      tab.setAttribute('aria-selected', 'false'); tab.tabIndex = -1;
-      const panel = node('section', undefined, 'logs-panel'); panel.id = `logs-panel-${resource.id}`;
-      panel.setAttribute('role', 'tabpanel'); panel.setAttribute('aria-labelledby', tab.id); panel.tabIndex = 0; panel.hidden = true;
-      tab.setAttribute('aria-controls', panel.id); tab.onclick = () => selectTab(resource.id);
-      const title = node('h2');
-      const tools = node('div', undefined, 'log-tools');
-      const autoscroll = node('input'); autoscroll.type = 'checkbox'; autoscroll.checked = true;
-      const label = node('label'); label.append(autoscroll, ' Auto-scroll');
-      const clear = node('button', 'Clear view'); const reconnect = node('button', 'Reconnect');
-      const status = node('span', 'Select this tab to stream logs'); status.setAttribute('role', 'status');
-      const output = node('pre', '', 'log-output'); output.tabIndex = 0;
-      const buffer = new TailOutput();
-      clear.onclick = () => { buffer.clear(); output.textContent = ''; };
-      reconnect.onclick = () => startLogs(resource.id);
-      tools.append(label, clear, reconnect, status);
-      panel.append(node('p', 'CONTAINER LOGS · LAST 200 LINES + LIVE', 'eyebrow'), title, tools, output);
-      element('tabs').append(tab); element('tab-panels').append(panel);
-      view = { tab, panel, title, output, status, autoscroll, buffer }; logViews.set(resource.id, view);
-    }
-    view.tab.textContent = `${resource.containerName ?? resource.name} logs`;
-    view.title.textContent = resource.containerName ?? resource.name;
+// Container views are created on first selection; file views on first Tail check.
+function ensureContainerView(resource: Resource): LogView {
+  let view = logViews.get(resource.id);
+  if (!view) {
+    const status = node('span'); status.setAttribute('role', 'status');
+    const autoscroll = node('input'); autoscroll.type = 'checkbox'; autoscroll.checked = true;
+    view = { key: resource.id, title: resource.name, eyebrow: 'CONTAINER LOGS · LAST 200 LINES + LIVE', buffer: new TailOutput(), saved: '',
+      tools: node('div', undefined, 'log-tools'), status, autoscroll };
+    createLogTools(view, false);
+    logViews.set(resource.id, view);
   }
-  for (const [id, view] of logViews) {
-    if (!view.fileId && !state.resources.some(resource => resource.id === id)) {
-      if (activeLogs === id) selectTab(null);
-      view.tab.remove(); view.panel.remove(); logViews.delete(id);
+  view.title = resource.containerName ?? resource.name;
+  return view;
+}
+function createLogTools(view: LogView, isFile: boolean) {
+  const tools = view.tools;
+  if (isFile) {
+    const lines = node('select');
+    for (const count of [50, 100, 200, 500, 1000]) {
+      const option = node('option', String(count)); option.value = String(count); option.selected = count === (view.lineLimit ?? 200);
+      lines.append(option);
     }
+    const linesLabel = node('label'); linesLabel.append('Lines ', lines);
+    lines.onchange = () => {
+      view.lineLimit = Number(lines.value);
+      view.eyebrow = `FILE TAIL · LAST ${view.lineLimit} LINES + LIVE`;
+      const text = view.buffer.setLineLimit(view.lineLimit);
+      view.saved = text;
+      if (activeLogs === view.key) {
+        element('logs-eyebrow').textContent = view.eyebrow;
+        element('logs-output').textContent = text;
+        if (view.timelineEl) {
+          renderTimeline(view);
+          if (view.autoscroll.checked) scrollTimelineToLiveEdge(view);
+        }
+      }
+      startLogs(view.key);
+    };
+    tools.append(linesLabel);
+  }
+  const label = node('label'); label.append(view.autoscroll, ' Auto-scroll');
+  tools.append(label);
+  // JSONL tails get Raw/Timeline modes; the shared timeline element hosts the parsed event graph.
+  if (view.timelineEl) {
+    const rawButton = node('button', 'Raw');
+    const timelineButton = node('button', 'Timeline');
+    const setMode = (mode: 'raw' | 'timeline') => { view.mode = mode; applyViewMode(view); };
+    rawButton.onclick = () => setMode('raw');
+    timelineButton.onclick = () => setMode('timeline');
+    view.rawButton = rawButton; view.timelineButton = timelineButton;
+    const switcher = node('span', undefined, 'view-switch'); switcher.append(rawButton, timelineButton);
+    tools.append(switcher);
+  }
+  const clear = node('button', 'Clear view');
+  clear.onclick = () => {
+    view.buffer.clear(); view.saved = '';
+    if (activeLogs === view.key) {
+      element('logs-output').textContent = '';
+      if (view.timelineEl) renderTimeline(view);
+    }
+  };
+  const reconnect = node('button', 'Reconnect'); reconnect.onclick = () => startLogs(view.key);
+  tools.append(clear, reconnect);
+  if (isFile) {
+    const close = node('button', 'Stop tail'); close.onclick = () => closeFileTail(view.key);
+    tools.append(close);
+  }
+  tools.append(view.status);
+}
+// Rebuild the source picker only when the available logs change, keeping the current selection.
+let logSourceSignature: string | null = null;
+function syncLogSources() {
+  if (!state) return;
+  for (const key of [...logViews.keys()]) {
+    if (!key.startsWith('file:') && !state.resources.some(resource => resource.id === key)) logViews.delete(key);
+  }
+  if (activeLogs && !logViews.has(activeLogs)) {
+    activeLogs = null;
+    if (currentTab === ':logs') showLogsPlaceholder();
+  }
+  const signature = state.resources.map(resource => `${resource.id}:${resource.containerName ?? ''}`).join('|')
+    + '#' + [...logViews.keys()].filter(key => key.startsWith('file:')).sort().join('|');
+  if (signature === logSourceSignature) return;
+  logSourceSignature = signature;
+  const select = element<HTMLSelectElement>('logs-source');
+  select.replaceChildren();
+  const placeholder = node('option', 'Select a log…'); placeholder.value = '';
+  select.append(placeholder);
+  for (const resource of state.resources) {
+    const option = node('option', `${resource.containerName ?? resource.name} logs`);
+    option.value = resource.id; option.title = resource.name;
+    select.append(option);
+  }
+  for (const key of [...logViews.keys()].filter(key => key.startsWith('file:')).sort()) {
+    const file = monitoredFiles.find(file => `file:${file.id}` === key);
+    const option = node('option', file ? file.path.split('/').pop()! : key);
+    option.value = key; option.title = file?.path ?? '';
+    select.append(option);
+  }
+  select.value = activeLogs ?? '';
+}
+function showLogsPlaceholder() {
+  element('logs-title').textContent = 'No log selected';
+  element('logs-eyebrow').textContent = 'CONTAINER AND FILE LOGS';
+  element('logs-tools').replaceChildren();
+  const output = element('logs-output'); output.textContent = ''; output.hidden = false;
+  element('logs-timeline').hidden = true;
+}
+function applyViewMode(view: LogView) {
+  const mode = view.mode ?? 'raw';
+  view.rawButton?.setAttribute('aria-pressed', String(mode === 'raw'));
+  view.timelineButton?.setAttribute('aria-pressed', String(mode === 'timeline'));
+  element('logs-output').hidden = mode !== 'raw';
+  element('logs-timeline').hidden = !view.timelineEl || mode !== 'timeline';
+  if (view.timelineEl && mode === 'timeline') {
+    renderTimeline(view);
+    if (view.autoscroll.checked) scrollTimelineToLiveEdge(view);
   }
 }
-function selectTab(id: string | null) {
+function setActiveLog(key: string | null, start: boolean) {
   stopStream();
-  if (activeLogs && logViews.has(activeLogs)) logViews.get(activeLogs)!.status.textContent = 'Paused — select this tab to reconnect';
-  activeLogs = id;
+  const previous = activeLogs;
+  if (previous && previous !== key && logViews.has(previous)) {
+    const view = logViews.get(previous)!;
+    view.saved = element('logs-output').textContent;
+    view.status.textContent = 'Paused — select this log to reconnect';
+  }
+  activeLogs = key;
+  element<HTMLSelectElement>('logs-source').value = key ?? '';
+  // A container picked in the source picker has no view until first opened: create it now.
+  if (key && !key.startsWith('file:') && !logViews.has(key) && state) {
+    const resource = state.resources.find(resource => resource.id === key);
+    if (resource) ensureContainerView(resource);
+  }
+  if (!key || !logViews.has(key)) { showLogsPlaceholder(); return; }
+  const view = logViews.get(key)!;
+  element('logs-title').textContent = view.title;
+  element('logs-eyebrow').textContent = view.eyebrow;
+  element('logs-tools').replaceChildren(view.tools);
+  element('logs-output').textContent = view.saved;
+  applyViewMode(view);
+  if (start && currentTab === ':logs') startLogs(key);
+}
+function selectTab(id: string | null) {
+  if (id === currentTab) return;
+  stopStream();
+  if (activeLogs && logViews.has(activeLogs)) logViews.get(activeLogs)!.status.textContent = 'Paused — select this log to reconnect';
+  currentTab = id;
   githubView.setActive(id === ':github');
   element('github-panel').hidden = id !== ':github';
   element('github-tab').setAttribute('aria-selected', String(id === ':github'));
@@ -200,19 +318,23 @@ function selectTab(id: string | null) {
   element('files-panel').hidden = id !== ':files';
   element('files-tab').setAttribute('aria-selected', String(id === ':files'));
   element('files-tab').tabIndex = id === ':files' ? 0 : -1;
+  element('comfyui-panel').hidden = id !== ':comfyui';
+  element('comfyui-tab').setAttribute('aria-selected', String(id === ':comfyui'));
+  element('comfyui-tab').tabIndex = id === ':comfyui' ? 0 : -1;
+  element('logs-panel').hidden = id !== ':logs';
+  element('logs-tab').setAttribute('aria-selected', String(id === ':logs'));
+  element('logs-tab').tabIndex = id === ':logs' ? 0 : -1;
   element('containers-panel').hidden = id !== null;
   element('containers-tab').setAttribute('aria-selected', String(id === null));
   element('containers-tab').tabIndex = id === null ? 0 : -1;
-  for (const [key, view] of logViews) {
-    view.panel.hidden = key !== id; view.tab.setAttribute('aria-selected', String(key === id));
-    view.tab.tabIndex = key === id ? 0 : -1;
-  }
-  if (id && logViews.has(id)) startLogs(id);
+  if (id === ':logs' && activeLogs) startLogs(activeLogs);
 }
 function startLogs(id: string) {
   if (activeLogs !== id) return;
   stopStream();
-  const view = logViews.get(id)!;
+  const view = logViews.get(id);
+  if (!view) return;
+  const output = element('logs-output');
   const resource = state?.resources.find(resource => resource.id === id);
   if (!view.fileId && (!resource || ['missing', 'unknown', 'unconfigured'].includes(resource.lifecycle))) {
     view.status.textContent = 'Logs unavailable in the current container state'; return;
@@ -224,10 +346,12 @@ function startLogs(id: string) {
   source.onopen = () => { if (stream === source) view.status.textContent = 'Live'; };
   source.addEventListener('log', event => {
     if (stream !== source) return;
-    if (first) { view.buffer.clear(); view.output.textContent = ''; first = false; }
+    if (first) { view.buffer.clear(); output.textContent = ''; first = false; }
     const text = JSON.parse((event as MessageEvent).data) as string;
-    view.output.textContent = view.buffer.append(text);
-    if (view.autoscroll.checked) view.output.scrollTop = view.output.scrollHeight;
+    const rendered = view.buffer.append(text);
+    output.textContent = rendered;
+    view.saved = rendered;
+    if (view.autoscroll.checked) output.scrollTop = output.scrollHeight;
     // The timeline re-parses the raw buffer on every chunk, staying in lockstep with the tail.
     if (view.mode === 'timeline' && view.timelineEl) {
       renderTimeline(view);
@@ -331,7 +455,20 @@ function renderTimeline(view: LogView) {
   scroll.scrollLeft = scrollLeft;
 }
 function openLogs(resource: Resource) {
-  selectTab(resource.id); logViews.get(resource.id)?.tab.focus();
+  ensureContainerView(resource);
+  setActiveLog(resource.id, true);
+  selectTab(':logs');
+  element('logs-output').focus();
+}
+function closeFileTail(key: string) {
+  if (!logViews.has(key)) return;
+  logViews.delete(key);
+  if (activeLogs === key) {
+    activeLogs = null;
+    if (currentTab === ':logs') showLogsPlaceholder();
+  }
+  syncLogSources();
+  renderFiles();
 }
 async function openTerminal(resource: Resource) {
   if (!state) return;
@@ -382,6 +519,30 @@ function renderPiContainers() {
     ? `Podman scan unavailable: ${piError}`
     : `${piContainers.length} running from ${piImage} · Updated ${new Date().toLocaleTimeString()}`;
 }
+async function refreshComfyUI() {
+  try {
+    const response = await fetch('/api/comfyui');
+    if (!response.ok) throw new Error(`ComfyUI probe returned HTTP ${response.status}`);
+    renderComfyUI(await response.json() as ComfyUIStatus);
+  } catch (error) {
+    renderComfyUI({ up: false, url: '', running: null, pending: null, checkedAt: new Date().toISOString(), error: error instanceof Error ? error.message : String(error) });
+  }
+}
+function renderComfyUI(status: ComfyUIStatus) {
+  // The ComfyUI tab exists only while the server's /queue probe succeeds.
+  element('comfyui-tab').hidden = !status.up;
+  if (!status.up) {
+    if (currentTab === ':comfyui') selectTab(':home');
+    element('comfyui-panel').hidden = true;
+    element('comfyui-status').textContent = `ComfyUI is not reachable${status.error ? `: ${status.error}` : ''}.`;
+    return;
+  }
+  element('comfyui-running').textContent = status.running !== null ? String(status.running) : 'unknown';
+  element('comfyui-pending').textContent = status.pending !== null ? String(status.pending) : 'unknown';
+  element('comfyui-status').textContent = status.running !== null && status.pending !== null
+    ? `${status.running} running, ${status.pending} pending from ${status.url} · Updated ${new Date(status.checkedAt).toLocaleTimeString()}`
+    : `Queue counts unavailable${status.error ? `: ${status.error}` : ''} · Updated ${new Date(status.checkedAt).toLocaleTimeString()}`;
+}
 async function refreshFiles() {
   try {
     const response = await fetch('/api/files');
@@ -405,13 +566,8 @@ function renderFiles() {
     checkbox.type = 'checkbox'; checkbox.checked = logViews.has(`file:${file.id}`); checkbox.dataset.fileId = file.id;
     checkbox.setAttribute('aria-label', `Tail ${file.path}`);
     checkbox.onchange = () => {
-      const key = `file:${file.id}`;
-      if (checkbox.checked) { openFile(file); }
-      else {
-        const view = logViews.get(key);
-        if (activeLogs === key) selectTab(':files');
-        view?.tab.remove(); view?.panel.remove(); logViews.delete(key);
-      }
+      if (checkbox.checked) openFile(file);
+      else closeFileTail(`file:${file.id}`);
     };
     label.append(checkbox, ' Tail'); cell.append(label); row.append(name, date, cell); body.append(row);
     if (focused === file.id) checkbox.focus();
@@ -424,66 +580,21 @@ function renderFiles() {
 function openFile(file: MonitoredFile) {
   const key = `file:${file.id}`;
   if (!logViews.has(key)) {
-    const tab = node('button', `${file.path.split('/').pop()} tail`); tab.title = file.path;
-    tab.id = `logs-tab-${key}`; tab.setAttribute('role', 'tab'); tab.onclick = () => selectTab(key);
-    const panel = node('section', undefined, 'logs-panel'); panel.id = `logs-panel-${key}`;
-    panel.setAttribute('role', 'tabpanel'); panel.setAttribute('aria-labelledby', tab.id); panel.tabIndex = 0;
-    tab.setAttribute('aria-controls', panel.id);
-    const title = node('h2', file.path); const tools = node('div', undefined, 'log-tools');
+    const status = node('span'); status.setAttribute('role', 'status');
     const autoscroll = node('input'); autoscroll.type = 'checkbox'; autoscroll.checked = true;
-    const label = node('label'); label.append(autoscroll, ' Auto-scroll');
-    const clear = node('button', 'Clear view'); const reconnect = node('button', 'Reconnect'); const close = node('button', 'Stop tail');
-    const status = node('span'); status.setAttribute('role', 'status'); const output = node('pre', '', 'log-output'); output.tabIndex = 0;
-    const buffer = new TailOutput(file.path, 200);
-    const view: LogView = { tab, panel, title, output, status, autoscroll, buffer, fileId: file.id, lineLimit: 200 };
-    const eyebrow = node('p', 'FILE TAIL · LAST 200 LINES + LIVE', 'eyebrow');
-    const lines = node('select');
-    for (const count of [50, 100, 200, 500, 1000]) {
-      const option = node('option', String(count)); option.value = String(count); option.selected = count === 200;
-      lines.append(option);
-    }
-    const linesLabel = node('label'); linesLabel.append('Lines ', lines);
-    lines.onchange = () => {
-      view.lineLimit = Number(lines.value);
-      eyebrow.textContent = `FILE TAIL · LAST ${view.lineLimit} LINES + LIVE`;
-      view.output.textContent = buffer.setLineLimit(view.lineLimit);
-      if (view.timelineEl) {
-        renderTimeline(view);
-        if (autoscroll.checked) scrollTimelineToLiveEdge(view);
-      }
-      startLogs(key);
-    };
-    panel.append(eyebrow, title, tools, output);
+    const view: LogView = { key, title: file.path, fileId: file.id, lineLimit: 200, mode: 'raw',
+      buffer: new TailOutput(file.path, 200), eyebrow: 'FILE TAIL · LAST 200 LINES + LIVE', saved: '',
+      tools: node('div', undefined, 'log-tools'), status, autoscroll };
     // JSONL files get a parsed event timeline alongside the raw tail.
-    if (file.path.toLowerCase().endsWith('.jsonl')) {
-      view.mode = 'raw';
-      const timelineEl = node('div', undefined, 'timeline'); timelineEl.hidden = true;
-      view.timelineEl = timelineEl; panel.append(timelineEl);
-      const rawButton = node('button', 'Raw'); rawButton.setAttribute('aria-pressed', 'true');
-      const timelineButton = node('button', 'Timeline'); timelineButton.setAttribute('aria-pressed', 'false');
-      const setMode = (mode: 'raw' | 'timeline') => {
-        view.mode = mode;
-        rawButton.setAttribute('aria-pressed', String(mode === 'raw'));
-        timelineButton.setAttribute('aria-pressed', String(mode === 'timeline'));
-        output.hidden = mode !== 'raw'; timelineEl.hidden = mode !== 'timeline';
-        if (mode === 'timeline') {
-          renderTimeline(view);
-          if (autoscroll.checked) scrollTimelineToLiveEdge(view);
-        }
-      };
-      rawButton.onclick = () => setMode('raw'); timelineButton.onclick = () => setMode('timeline');
-      const switcher = node('span', undefined, 'view-switch'); switcher.append(rawButton, timelineButton);
-      tools.append(linesLabel, label, switcher, clear, reconnect, close, status);
-    } else {
-      tools.append(linesLabel, label, clear, reconnect, close, status);
-    }
-    clear.onclick = () => { buffer.clear(); output.textContent = ''; if (view.timelineEl) renderTimeline(view); };
-    reconnect.onclick = () => startLogs(key);
-    close.onclick = () => { selectTab(':files'); tab.remove(); panel.remove(); logViews.delete(key); renderFiles(); };
-    element('tabs').append(tab); element('tab-panels').append(panel);
+    if (file.path.toLowerCase().endsWith('.jsonl')) view.timelineEl = element('logs-timeline');
+    createLogTools(view, true);
     logViews.set(key, view);
   }
-  selectTab(key); logViews.get(key)!.tab.focus();
+  syncLogSources();
+  setActiveLog(key, true);
+  selectTab(':logs');
+  element('logs-output').focus();
+  renderFiles();
 }
 type BuildProcess = { pid: number; command: string; startedAt: string; elapsedSeconds: number; cpuPercent: number; memoryBytes: number; memoryPercent: number };
 function elapsedTime(seconds: number) {
@@ -522,12 +633,16 @@ async function refreshBuildProcesses() {
 element('home-logo').onclick = () => { selectTab(':home'); element('home-tab').focus(); };
 element('home-tab').onclick = () => selectTab(':home');
 element('github-tab').onclick = () => selectTab(':github');
+element('comfyui-tab').onclick = () => selectTab(':comfyui');
 element('build-processes-tab').onclick = () => selectTab(':build-processes');
 element('files-tab').onclick = () => selectTab(':files');
+element('logs-tab').onclick = () => selectTab(':logs');
+element<HTMLSelectElement>('logs-source').onchange = () => setActiveLog(element<HTMLSelectElement>('logs-source').value || null, true);
 element('containers-tab').onclick = () => selectTab(null);
 element('tabs').addEventListener('keydown', event => {
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-  const tabs = Array.from(element('tabs').querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+  // Hidden tabs (e.g. ComfyUI while unreachable) are skipped.
+  const tabs = Array.from(element('tabs').querySelectorAll<HTMLButtonElement>('[role="tab"]')).filter(tab => !tab.hidden);
   const index = tabs.indexOf(document.activeElement as HTMLButtonElement);
   if (index < 0) return;
   event.preventDefault();

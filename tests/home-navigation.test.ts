@@ -27,12 +27,12 @@ test('Home is the initial view and logo, icon and keyboard navigation select it'
     };
     elements.set(match[1], el);
   }
-  const tabs = ['home', 'containers', 'files', 'build-processes', 'github'].map(id => elements.get(`${id}-tab`)!);
+  const tabs = ['home', 'containers', 'logs', 'files', 'build-processes', 'github'].map(id => elements.get(`${id}-tab`)!);
   const document = { getElementById: (id: string) => elements.get(id), querySelectorAll: () => [], get activeElement() { return focused; } };
   const js = ts.transpileModule(source.replace(/^import .*;\n/gm, ''), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
   vm.runInNewContext(js, { document, createGitHubView: () => ({ setActive() {}, refresh() {}, close() {} }), window: { addEventListener() {} }, fetch: () => new Promise(() => {}), clearTimeout, setTimeout });
   const expectView = (selected: string) => {
-    for (const id of ['home', 'containers', 'files', 'build-processes', 'github']) {
+    for (const id of ['home', 'containers', 'logs', 'files', 'build-processes', 'github']) {
       assert.equal(elements.get(`${id}-panel`)!.hidden, id !== selected);
       assert.equal(elements.get(`${id}-tab`)!.attributes.get('aria-selected'), String(id === selected));
       assert.equal(elements.get(`${id}-tab`)!.tabIndex, id === selected ? 0 : -1);
@@ -40,6 +40,7 @@ test('Home is the initial view and logo, icon and keyboard navigation select it'
   };
   expectView('home');
   elements.get('containers-tab')!.click(); expectView('containers');
+  elements.get('logs-tab')!.click(); expectView('logs');
   elements.get('home-logo')!.click(); expectView('home');
   assert.equal(focused, tabs[0]);
   elements.get('files-tab')!.click(); expectView('files');

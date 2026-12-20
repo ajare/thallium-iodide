@@ -10,6 +10,7 @@ import { Monitor, RequestError, message, type Action } from './monitor.js';
 import { openContainerTerminal } from './terminal.js';
 import { GitHubIssues } from './github.js';
 import { PI_IMAGE, scanPiContainers, type PiContainer } from './pi-containers.js';
+import { scanComfyUI } from './comfyui.js';
 
 const spawnLogs = (containerName: string) => spawn('podman', ['logs', '--tail', '200', '--follow', '--timestamps', containerName], { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
 // A terminal emulator opens on the host's display, so it only makes sense for a client on the host itself.
@@ -47,14 +48,15 @@ export function createServer(monitor: Monitor, publicDirectory: string, startLog
       }
       const url = new URL(req.url ?? '/', `http://${host}`);
       if (req.method === 'GET' && url.pathname === '/api/status') {
-        const [files, processes, tickets, pi] = await Promise.all([
+        const [files, processes, tickets, pi, comfy] = await Promise.all([
           scanFiles(monitor.config.monitoredPaths),
           Promise.resolve().then(scanProcesses).then(
             processes => ({ processes, error: null }),
             error => ({ processes: null, error: message(error) })
           ),
           github.get(),
-          loadPiContainers()
+          loadPiContainers(),
+          scanComfyUI(monitor.config.comfyui.url, monitor.config.comfyui.timeoutMs)
         ]);
         const state = monitor.data();
         json(res, 200, {
@@ -66,7 +68,8 @@ export function createServer(monitor: Monitor, publicDirectory: string, startLog
           files: { monitoredPaths: monitor.config.monitoredPaths, ...files },
           processes: { monitoredProcesses: monitor.config.monitoredProcesses, ...processes },
           github: tickets,
-          piContainers: { image: PI_IMAGE, ...pi }
+          piContainers: { image: PI_IMAGE, ...pi },
+          comfyui: comfy
         }); return;
       }
       if (req.method === 'GET' && url.pathname === '/api/state') {
@@ -81,6 +84,10 @@ export function createServer(monitor: Monitor, publicDirectory: string, startLog
       if (req.method === 'GET' && url.pathname === '/api/pi-containers') {
         const { containers, error } = await loadPiContainers();
         json(res, error ? 503 : 200, { image: PI_IMAGE, containers, error }); return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/comfyui') {
+        // ComfyUI being down is an expected state, not a server error: always 200 with up/error fields.
+        json(res, 200, await scanComfyUI(monitor.config.comfyui.url, monitor.config.comfyui.timeoutMs)); return;
       }
       if (req.method === 'GET' && url.pathname === '/api/github') {
         const snapshot = await github.get();

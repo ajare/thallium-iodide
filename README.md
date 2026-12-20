@@ -105,6 +105,21 @@ Version is the image's own tag. A container started from the `latest` alias is r
 
 The list refreshes at the dashboard polling interval and with the Refresh button. Only running containers appear; stopped `localhost/pi` containers are not listed. A Podman failure is reported in the tab rather than shown as an empty list.
 
+## ComfyUI queue
+
+The **ComfyUI** tab appears only while the server can reach ComfyUI's `/queue` endpoint (default `http://127.0.0.1:8188/queue`). It shows the number of running and pending prompts (the lengths of the `queue_running` and `queue_pending` lists), the probe target, and the last check time, refreshing at the dashboard polling interval. ComfyUI is not a managed container: the tab is read-only, appears when the endpoint answers, and disappears when it stops answering; if the tab is selected when ComfyUI becomes unreachable, the dashboard returns to Home. A usable response missing either list still shows the tab with the missing count marked unknown.
+
+Optional configuration (these are the defaults):
+
+```json
+"comfyui": {
+  "url": "http://127.0.0.1:8188/queue",
+  "timeoutMs": 3000
+}
+```
+
+Restart after configuration edits. `GET /api/comfyui` returns the same snapshot on its own: `up`, `url`, `running` and `pending` (null when unavailable), `checkedAt`, and `error`. The endpoint answers HTTP 200 with `up: false` when ComfyUI is unreachable; that is a reported state, not a server error.
+
 ## JSON status API
 
 `GET /api/status` returns a read-only combined snapshot:
@@ -119,6 +134,7 @@ curl http://127.0.0.1:4310/api/status
 - `files`: `monitoredPaths`, a freshly scanned `files` list (`id`, `path`, `modifiedAt`, `modifiedMs`), and `errors`.
 - `processes`: `monitoredProcesses`, a freshly scanned `processes` list (`pid`, `command`, `startedAt`, `elapsedSeconds`, `cpuPercent`, `memoryPercent`, `memoryBytes`), and `error`. Memory bytes are RSS; CPU is the lifetime average from `ps`. On scan failure the list is null, not an empty successful result.
 - `piContainers`: `image` (`localhost/pi`), a freshly scanned `containers` list of running containers built from that image (`name`, `version`, `image`, `createdAt`), newest first, and `error`. On scan failure the list is null, not an empty successful result. `GET /api/pi-containers` returns the same section on its own, with HTTP 503 when the scan fails.
+- `comfyui`: the same snapshot as `/api/comfyui`: `up`, `url`, `running`, `pending`, `checkedAt`, and `error`.
 - `github`: the same cached snapshot as `/api/github`, including `issues` (tickets), owner/labels, timestamps, and `stale`, `partial`, and `error` indicators. Requests share its refresh and rate-limit cooldowns.
 
 The endpoint returns HTTP 200 even when a source is unavailable: inspect each section's errors and freshness indicators. It includes no control token or file contents. Existing Host/origin protections apply, but no authentication is required; anyone who can reach the dashboard can read this status, including matching private GitHub issues.
@@ -197,11 +213,11 @@ Shutting down Thallium Iodide terminates in-flight command process groups. It do
 
 ## Logs
 
-The dashboard has a **Containers** tab and one **logs tab per configured container**. Table **View logs** buttons select the matching tab. Only the active logs tab streams; switching tabs closes its follower. Each tab retains bounded output while inactive. Returning to it or selecting **Reconnect** fetches a fresh recent tail and resumes live output. Arrow keys, Home, and End navigate the tab bar.
+The dashboard has a **Containers** tab and a single **Logs** tab. A source picker inside the Logs tab lists one entry per configured container plus every file tail opened from the Files tab; table **View logs** buttons select the matching container log there. Only the selected log streams; switching sources or tabs closes its follower. Each log retains bounded output while not selected. Reselecting it in the picker or selecting **Reconnect** fetches a fresh recent tail and resumes live output. Arrow keys, Home, and End navigate the tab bar.
 
 The log viewer runs `podman logs --tail 200 --follow --timestamps <configured-name>`. It combines stdout and stderr, streams to the browser via server-sent events, and stops the follower when the viewer disconnects. A missing container has no container logs. Permission or runtime errors appear in the viewer.
 
-The browser retains at most 1000 lines / 128 KiB of characters, supports auto-scroll and clearing the view, and does not render log content as HTML. There are at most five simultaneous server log followers. Socket backpressure pauses the follower until output drains; viewers stalled for 30 seconds are disconnected rather than buffered indefinitely. Log connections do not automatically reconnect: use **Reconnect** or reselect the logs tab to retry. Host file tails are also available through the **Files** tab (see below).
+The browser retains at most 1000 lines / 128 KiB of characters, supports auto-scroll and clearing the view, and does not render log content as HTML. There are at most five simultaneous server log followers. Socket backpressure pauses the follower until output drains; viewers stalled for 30 seconds are disconnected rather than buffered indefinitely. Log connections do not automatically reconnect: use **Reconnect** or reselect the log in the Logs tab to retry. Host file tails are also available through the **Files** tab (see below).
 
 ## Monitored files
 
@@ -218,9 +234,9 @@ Add an optional top-level `monitoredPaths` list to `config.json` (defaults to `[
 
 Use absolute paths; `~` is not expanded. Literal and glob-matched directories are scanned recursively. Glob patterns support `*`, `?`, character classes and recursive `**`; only regular files are listed, not directories or symlink entries. Overlapping entries are deduplicated. Missing paths are harmless; scan errors are displayed above the table. Keep patterns narrow to avoid scanning large directory trees.
 
-File-output tabs pretty-print `.json` documents and individual `.jsonl` records with two-space indentation. Split stream chunks are accumulated before formatting; invalid, incomplete, or tail-truncated JSON remains visible as raw text. Raw and displayed output remain bounded to 1000 lines / 128 KiB of characters.
+The log viewer pretty-prints `.json` documents and individual `.jsonl` records with two-space indentation. Split stream chunks are accumulated before formatting; invalid, incomplete, or tail-truncated JSON remains visible as raw text. Raw and displayed output remain bounded to 1000 lines / 128 KiB of characters.
 
-The **Files** table rescans at the dashboard polling interval and shows full paths and local last-modified dates, newest first. Check **Tail** to open a file-output tab; uncheck it or use **Stop tail** to remove that tab. Like container logs, only the active output tab follows live; inactive tabs retain their output and resume with a fresh tail when selected.
+The **Files** table rescans at the dashboard polling interval and shows full paths and local last-modified dates, newest first. Check **Tail** to open the file in the Logs tab; uncheck it or use **Stop tail** to remove it. Like container logs, only the selected log follows live; other logs retain their output and resume with a fresh tail when selected.
 
 File streaming requires `tail` on PATH and uses `tail -n <lines> -F -- <matched-path>` without a shell. File viewers share a line-count selector between Raw and Timeline (50, 100, 200, 500 or 1000 source lines; default 200). Changing it reconnects with the selected history; both views retain a rolling tail and Timeline updates live. The file logs API accepts `?lines=<1–1000>` (default 200). The browser's 128 KiB buffer and formatted-output limit still apply. This follows appended output and retries after file rotation or recreation. Output uses the same bounded viewer, auto-scroll, clear and reconnect controls as container logs, and shares the five-follower server limit. The server authorizes each new stream against a fresh scan of configured paths; arbitrary client-supplied paths are not accepted. Configuration and monitored directories must be trusted: path matching is not a sandbox against concurrent filesystem changes. Avoid configuring sensitive files; any local user who can access the dashboard can read matched files.
 
